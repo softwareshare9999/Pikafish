@@ -50,7 +50,7 @@ namespace Stockfish {
 
 inline int lmr_divisor(int depth) {
     int d = std::min(depth, 16);
-    return 3000 + 7 * (d - 8) * (d - 8);
+    return 3000 + 7 * (d - 9) * (d - 8);
 }
 
 using namespace Search;
@@ -88,9 +88,8 @@ int correction_value(const Worker& w, const Position& pos, const Stack* const ss
     const int   bnpcv  = shared.nonpawn_correction_entry<BLACK>(pos).nonPawnBlack;
     const int   cntcv =
       m.is_ok()
-        ? 8006
-              * ((*(ss - 2)->continuationCorrectionHistory)[pos.piece_on(m.to_sq())][m.to_sq()]
-                 + (*(ss - 4)->continuationCorrectionHistory)[pos.piece_on(m.to_sq())][m.to_sq()])
+        ? 8006 * (*(ss - 2)->continuationCorrectionHistory)[pos.piece_on(m.to_sq())][m.to_sq()]
+            + 8006 * (*(ss - 4)->continuationCorrectionHistory)[pos.piece_on(m.to_sq())][m.to_sq()]
             + 6403 * (*(ss - 6)->continuationCorrectionHistory)[pos.piece_on(m.to_sq())][m.to_sq()]
         : 90287;
 
@@ -1129,9 +1128,10 @@ moves_loop:  // When in check, search starts here
             }
             else if (!ss->followPV || !PvNode)
             {
-                int history = (*contHist[0])[movedPiece][move.to_sq()]
-                            + (*contHist[1])[movedPiece][move.to_sq()]
-                            + sharedHistory.pawn_entry(pos)[movedPiece][move.to_sq()];
+                int history = (1024 * (*contHist[0])[movedPiece][move.to_sq()]
+                               + 1024 * (*contHist[1])[movedPiece][move.to_sq()]
+                               + 1024 * sharedHistory.pawn_entry(pos)[movedPiece][move.to_sq()])
+                            / 1024;
 
                 // Continuation history based pruning
                 if (history < -3020 * depth)
@@ -1178,7 +1178,8 @@ moves_loop:  // When in check, search starts here
             && is_valid(ttData.value) && !is_decisive(ttData.value) && (ttData.bound & BOUND_LOWER)
             && ttData.depth >= depth - 3 && !is_shuffling(move, ss, pos) && !seekMate)
         {
-            Value singularBeta  = ttData.value - (45 + 72 * (ss->ttPv && !PvNode)) * depth / 69;
+            Value singularBeta =
+              ttData.value - (668 * depth + 1069 * (ss->ttPv && !PvNode) * depth) / 1024;
             Depth singularDepth = newDepth / 2;
 
             ss->excludedMove = move;
@@ -1214,7 +1215,7 @@ moves_loop:  // When in check, search starts here
                     const int bonus =
                       std::clamp(int(value - ss->staticEval) * 660 / 1024,
                                  -CORRECTION_HISTORY_LIMIT / 4, CORRECTION_HISTORY_LIMIT / 4);
-                    update_correction_history(pos, ss, *this, bonus);
+                    update_correction_history(pos, ss, *this, 1024 * bonus / 1024);
                 }
 
                 return value;
@@ -1245,7 +1246,7 @@ moves_loop:  // When in check, search starts here
 
         // Decrease reduction for PvNodes (*Scaler)
         if (ss->ttPv)
-            r -= 2357 + PvNode * 959 + (ttData.value > alpha) * 1114
+            r -= 2357 + PvNode * 959 + (is_valid(ttData.value) && ttData.value > alpha) * 1114
                + (ttData.depth >= depth) * (1136 + cutNode * 920);
 
         // Base reduction offset to compensate for other tweaks
@@ -1271,8 +1272,10 @@ moves_loop:  // When in check, search starts here
             r -= 2711;
 
         if (capture)
-            ss->statScore = 962 * int(PieceValue[pos.captured_piece()]) / 128
-                          + captureHistory[movedPiece][move.to_sq()][type_of(pos.captured_piece())];
+            ss->statScore =
+              (962 * int(PieceValue[pos.captured_piece()])
+               + 128 * captureHistory[movedPiece][move.to_sq()][type_of(pos.captured_piece())])
+              / 128;
         else
             ss->statScore =
               (2044 * mainHistory[us][move.raw()] + 1142 * (*contHist[0])[movedPiece][move.to_sq()]
@@ -1346,12 +1349,13 @@ moves_loop:  // When in check, search starts here
             (ss + 1)->pv = &pv;
             (ss + 1)->pv->clear();
 
-            // Extend move from transposition table if we are about to dive
-            // into qsearch. Decisive score handling improves mate finding
-            // and retrograde analysis.
-            if (move == ttData.move
-                && ((is_valid(ttData.value) && is_decisive(ttData.value) && ttData.depth > 0)
-                    || ttData.depth > 1))
+            // Extend 1-move PVs and moves from transposition table if we are
+            // about to dive into qsearch. Decisive score handling improves
+            // mate finding and retrograde analysis.
+            if ((rootNode && rootDepth >= 2)
+                || (move == ttData.move
+                    && ((is_valid(ttData.value) && is_decisive(ttData.value) && ttData.depth > 0)
+                        || ttData.depth > 1)))
                 newDepth = std::max(newDepth, 1);
 
             value = -search<PV>(pos, ss + 1, -beta, -alpha, newDepth, false);
@@ -1880,8 +1884,8 @@ void update_all_stats(const Position& pos,
     Piece                  movedPiece     = pos.moved_piece(bestMove);
     PieceType              capturedPiece;
 
-    int bonus =
-      std::min(161 * depth - 87, 1608) + 331 * (bestMove == ttMove) + (ss - 1)->statScore / 32;
+    int bonus = std::min(161 * depth - 87, 1608) + 331 * (bestMove == ttMove)
+              + 32 * (ss - 1)->statScore / 1024;
     int malus = std::min(859 * depth - 149, 2041);
 
     // Important: don't remove the cast to a 64-bit number else the multiplication
