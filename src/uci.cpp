@@ -42,7 +42,7 @@
 #include "search.h"
 #include "types.h"
 #include "ucioption.h"
-#include "xqoptions.h"
+#include "xquci.h"
 
 namespace Stockfish {
 
@@ -137,17 +137,11 @@ void UCIEngine::loop() {
         }
         else if (token == "position")
             position(is);
-        // Non-standard: some GUIs (EThinker auto) omit the "position" prefix
-        // and send a bare "fen ..." or "startpos" line. Rebuild the command
-        // instead of seekg(0): MinGW libstdc++ + LTO does not link
-        // istream::seekg(pos_type).
-        else if (token == "fen" || token == "startpos")
-        {
-            std::string rest;
-            std::getline(is, rest);
-            std::istringstream rewound(token + rest);
-            position(rewound);
-        }
+        // Non-standard: some GUIs (EThinker auto) omit the "position" prefix and
+        // send a bare "fen ..." or "startpos" line. The helper re-parses the
+        // line so position() can read it like "position fen/startpos ...".
+        else if (xq_is_bare_position_command(token, is))
+            position(is);
         else if (token == "ucinewgame")
             engine.search_clear();
         else if (token == "isready")
@@ -177,7 +171,7 @@ void UCIEngine::loop() {
             if (is >> filename)
                 file = path_from_utf8(filename);
 
-            engine.save_network(file);
+            apply_idle([&] { engine.save_network(file); });
         }
         else if (token == "--help" || token == "help" || token == "--license" || token == "license")
             sync_cout
@@ -486,9 +480,14 @@ void UCIEngine::benchmark(std::istream& args) {
     init_search_update_listeners();
 }
 
-void UCIEngine::setoption(std::istringstream& is) {
+void UCIEngine::apply_idle(const std::function<void()>& mutate) {
+    engine.stop();
     engine.wait_for_search_finished();
-    engine.get_options().setoption(is);
+    mutate();
+}
+
+void UCIEngine::setoption(std::istringstream& is) {
+    apply_idle([&] { engine.get_options().setoption(is); });
 }
 
 u64 UCIEngine::perft(const Search::LimitsType& limits) {
@@ -579,21 +578,7 @@ std::string UCIEngine::format_score(const Score& s) {
 // without treatment of mate and similar special scores.
 int UCIEngine::to_cp(Value v, const Position& pos) {
 
-    // Display-only conversion selected by the "ScoreType" UCI option.
-    // The internal search value is untouched, and the WDL output
-    // always uses win_rate_model regardless of this setting.
-    if (scoreTypeMode == ScoreTypeMode::RAW)
-        return int(v);
-
-    // PawnValueNormalized: 100cp == one pawn (PawnValue).
-    if (scoreTypeMode == ScoreTypeMode::PAWN_VALUE_NORMALIZED)
-        return int(std::round(100 * int(v) / PawnValue));
-
-    // Elo: official WDL conversion, doubled as a display-only calibration
-    // so that a one-pawn edge reads around 70cp instead of ~35cp.
-    auto [a, b] = win_rate_params(pos);
-
-    return int(std::round(200.0 * int(v) / a));
+    return xq_to_cp(v, win_rate_params(pos).a);
 }
 
 std::string UCIEngine::wdl(Value v, const Position& pos) {

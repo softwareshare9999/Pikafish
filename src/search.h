@@ -116,6 +116,7 @@ struct Stack {
     PVMoves*                    pv;
     PieceToHistory*             continuationHistory;
     CorrectionHistory<PieceTo>* continuationCorrectionHistory;
+    CaptureHistoryEntry*        captureEntry;
     int                         ply;
     Move                        currentMove;
     Move                        excludedMove;
@@ -137,7 +138,10 @@ struct Stack {
 // fail low). Score is normally set at -VALUE_INFINITE for all non-pv moves.
 struct RootMove {
 
-    explicit RootMove(Move m) { pv.push_back(m); }
+    explicit RootMove(Move m) {
+        pv.push_back(m);
+        previousPV.push_back(m);
+    }
     bool extract_ponder_from_tt(const TranspositionTable& tt, Position& pos);
     bool is_inexact() const { return inexactLower || inexactUpper; }
     bool is_exact_loss() const {
@@ -310,13 +314,9 @@ class Worker {
    private:
     bool iterative_deepening();
 
-    void do_move(Position&    pos,
-                 const Move   move,
-                 StateInfo&   st,
-                 const bool   givesCheck,
-                 const bool   capture,
-                 Stack* const ss);
-    void do_null_move(Position& pos, StateInfo& st, Stack* const ss);
+    void
+    do_move(Position& pos, const Move move, const bool givesCheck, const bool capture, Stack& ss);
+    void do_null_move(Position& pos, Stack* const ss);
     void undo_move(Position& pos, const Move move);
     void undo_null_move(Position& pos);
 
@@ -348,10 +348,7 @@ class Worker {
     RelaxedAtomic<u64> nodes, bestMoveChanges;
     int                selDepth, nmpMinPly;
 
-    Value optimism[COLOR_NB];
-
     Position  rootPos;
-    StateInfo rootState;
     RootMoves rootMoves;
     Depth     rootDepth;
     bool      seekMate = false;
