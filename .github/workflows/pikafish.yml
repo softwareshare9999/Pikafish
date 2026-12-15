@@ -64,7 +64,7 @@ jobs:
 
   Pikafish-MacOS:
     name: MacOS-universal
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     env:
       COMP: clang
       EXE: Pikafish-MacOS-universal
