@@ -26,6 +26,7 @@
     #include <immintrin.h>
 #endif
 
+#include "nnue/features/full_threats.h"
 #include "types.h"
 
 namespace Stockfish {
@@ -38,10 +39,12 @@ namespace Geometry {
 //   byte 11..12: 2 knight squares sharing byte 0 as outgoing leg
 //   byte 13..15: unused (SQ_NONE -> reads board[SQ_NONE] == NO_PIECE)
 // Opposite orthogonal and diagonal lanes are strictly 32 bytes apart.
-constexpr u64 ORTH_MASK  = 0x01FF'01FF'01FF'01FFULL;
-constexpr u64 ORTH1_MASK = 0x0001'0001'0001'0001ULL;
-constexpr u64 DIAG1_MASK = 0x0200'0200'0200'0200ULL;
-constexpr u64 LANE_ONE   = 0x0001'0001'0001'0001ULL;
+constexpr u64 ORTH_MASK    = 0x01FF'01FF'01FF'01FFULL;
+constexpr u64 ORTH1_MASK   = 0x0001'0001'0001'0001ULL;
+constexpr u64 DIAG1_MASK   = 0x0200'0200'0200'0200ULL;
+constexpr u64 DIAG2_MASK   = 0x0400'0400'0400'0400ULL;
+constexpr u64 KNIGHT_SLOTS = 0x1800'1800'1800'1800ULL;
+constexpr u64 LANE_ONE     = 0x0001'0001'0001'0001ULL;
 
 constexpr bool in_palace(Color c, Square s) {
     return file_of(s) >= FILE_D && file_of(s) <= FILE_F
@@ -188,7 +191,6 @@ alignas(64) inline constexpr auto IncomingThreatsMask = []() constexpr {
 // Outgoing target slot mask per (piece, focus square), before occupancy/leg/eye gating.
 inline constexpr auto OutgoingThreatsMask = []() constexpr {
     std::array<std::array<u64, SQUARE_NB>, PIECE_NB> masks{};
-    constexpr u64                                    KNIGHT_SLOTS = 0x1800'1800'1800'1800ULL;
 
     for (int focus = SQ_A0; focus <= SQ_I9; ++focus)
     {
@@ -248,37 +250,15 @@ inline constexpr auto BishopDiscMask = []() constexpr {
     return masks;
 }();
 
-// Valid (attacker, attacked) pairs active in at least one NNUE perspective.
-// Matches ValidPairs in src/nnue/features/full_threats.cpp: keep if valid for
-// WHITE perspective (a, b) or BLACK perspective (~a, ~b).
+// Valid (attacker, attacked) pairs active in at least one NNUE perspective:
+// keep if valid for WHITE perspective (a, b) or BLACK perspective (~a, ~b).
 inline constexpr auto KeepPairs = []() constexpr {
-    // clang-format off
-    constexpr bool ValidPairs[PIECE_NB][PIECE_NB] = {
-      //    R   A   C   P   N   B   K   _   r   a   c   p   n   b   k
-      { 0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0}, // _
-      { 0,  1,  1,  1,  1,  1,  1,  1,  0,  1,  1,  1,  1,  1,  1,  0}, // R
-      { 0,  1,  1,  1,  0,  1,  0,  0,  0,  1,  0,  1,  1,  1,  0,  0}, // A
-      { 0,  1,  1,  1,  1,  1,  1,  1,  0,  1,  1,  1,  1,  1,  1,  0}, // C
-      { 0,  0,  0,  1,  1,  1,  1,  0,  0,  0,  1,  1,  1,  1,  1,  0}, // P
-      { 0,  1,  1,  1,  1,  1,  1,  1,  0,  1,  1,  1,  1,  1,  1,  0}, // N
-      { 0,  1,  0,  1,  1,  1,  1,  1,  0,  1,  0,  1,  1,  1,  0,  0}, // B
-      { 0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0}, // K
-      { 0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0}, // _
-      { 0,  1,  1,  1,  1,  1,  1,  0,  0,  1,  1,  1,  1,  1,  1,  1}, // r
-      { 0,  1,  0,  1,  1,  1,  0,  0,  0,  1,  1,  1,  0,  1,  0,  1}, // a
-      { 0,  1,  1,  1,  1,  1,  1,  0,  0,  1,  1,  1,  1,  1,  1,  1}, // c
-      { 0,  0,  1,  1,  1,  1,  1,  0,  0,  0,  0,  1,  1,  1,  1,  0}, // p
-      { 0,  1,  1,  1,  1,  1,  1,  0,  0,  1,  1,  1,  1,  1,  1,  1}, // n
-      { 0,  1,  0,  1,  1,  1,  0,  0,  0,  1,  0,  1,  1,  1,  1,  1}, // b
-      { 0,  0,  0,  1,  1,  1,  0,  0,  0,  0,  1,  1,  0,  1,  1,  0}, // k
-    };
-    // clang-format on
-
+    const auto& valid = Eval::NNUE::Features::FullThreats::ValidPairs;
     std::array<std::array<bool, PIECE_NB>, PIECE_NB> keep{};
     for (int a = 1; a < PIECE_NB; ++a)
         for (int b = 1; b < PIECE_NB; ++b)
             if (a != 8 && b != 8)
-                keep[a][b] = ValidPairs[a][b] || ValidPairs[a ^ 8][b ^ 8];
+                keep[a][b] = valid[a][b] || valid[a ^ 8][b ^ 8];
     return keep;
 }();
 
@@ -344,6 +324,42 @@ inline u64 non_zero(__m512i v) { return _mm512_test_epi8_mask(v, v); }
 
 inline u64 test_pbit(__m512i pbit, PieceBit bit) {
     return _mm512_test_epi8_mask(pbit, _mm512_set1_epi8(static_cast<char>(bit)));
+}
+
+inline u64 mask_test_pbit(u64 mask, __m512i pbit, PieceBit bit) {
+    return _mm512_mask_test_epi8_mask(mask, pbit, _mm512_set1_epi8(static_cast<char>(bit)));
+}
+
+// Projects a 128-bit Bitboard into a 64-bit rayspace mask using vpshufbitqmb.
+// `lt64` must be _mm512_cmplt_epu8_mask(squares, _mm512_set1_epi8(64)).
+inline u64 ray_bitboard_mask(__m512i squares, u64 lt64, Bitboard bb) {
+    const __m512i lo = _mm512_set1_epi64(static_cast<long long>(static_cast<u64>(bb)));
+    const __m512i hi = _mm512_set1_epi64(static_cast<long long>(static_cast<u64>(bb >> 64)));
+    return _mm512_mask_bitshuffle_epi64_mask(lt64, lo, squares)
+         | _mm512_mask_bitshuffle_epi64_mask(~lt64, hi, squares);
+}
+
+// Extracts the single set bit in a non-zero rayspace mask whose underlying board
+// square index is smallest (matching least_significant_square_bb on a Bitboard).
+inline u64 pop_min_sq_bit(u64 b, Square focus) {
+    if (!(b & (b - 1)))
+        return b;
+    const auto& perm    = Permutations[focus];
+    u64         bestBit = b & -b;
+    Square      bestSq  = perm[_tzcnt_u64(bestBit)];
+    b &= b - 1;
+    do
+    {
+        const u64    bit = b & -b;
+        const Square sq  = perm[_tzcnt_u64(bit)];
+        if (sq < bestSq)
+        {
+            bestSq  = sq;
+            bestBit = bit;
+        }
+        b &= b - 1;
+    } while (b);
+    return bestBit;
 }
 
 inline u64 outgoing_keep_mask(Piece pc, __m512i pieces) {
