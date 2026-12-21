@@ -63,6 +63,7 @@ endif
 ifeq ($(target_windows),yes)
 	EXE = pikafish.exe
 else ifneq (,$(findstring wasm,$(ARCH)))
+	TARGET_KERNEL := Emscripten
 	EXE = pikafish.js
 else
 	EXE = pikafish
@@ -539,7 +540,7 @@ ifeq ($(COMP),clang)
 	CXXFLAGS += -pedantic -Wextra -Wshadow -Wmissing-prototypes \
 	            -Wconditional-uninitialized -flax-vector-conversions=none
 
-	ifeq ($(filter $(TARGET_KERNEL),Darwin OpenBSD FreeBSD),)
+	ifeq ($(filter $(TARGET_KERNEL),Darwin OpenBSD FreeBSD Emscripten),)
 	ifeq ($(target_windows),)
 	ifneq ($(RTLIB),compiler-rt)
 		LDFLAGS += -latomic
@@ -687,7 +688,11 @@ endif
 ### 3.3 Optimization
 ifeq ($(optimize),yes)
 
-	CXXFLAGS += -O3 -funroll-loops -fno-stack-protector
+	CXXFLAGS += -O3 -fno-stack-protector
+	# AVX512ICL already explicitly unrolls the fixed-size NNUE kernels.
+	ifneq ($(comp)-$(avx512icl),gcc-yes)
+		CXXFLAGS += -funroll-loops
+	endif
 
 	ifeq ($(comp),gcc)
 		ifeq ($(OS), Android)
