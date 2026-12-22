@@ -24,16 +24,24 @@
 #include "bitboard.h"
 #include "position.h"
 
+#ifdef USE_AVX512ICL
+    #include <immintrin.h>
+    #include "geometry.h"
+#endif
+
 namespace Stockfish {
 
 using namespace Attacks;
 
 namespace {
 
-Bitboard legal_targets(const Position& pos, Bitboard occupied, Bitboard checkers) {
-    Color    us     = pos.side_to_move();
-    Square   ksq    = pos.king_square(us);
-    Bitboard target = ~pos.pieces(us);
+template<GenType Type>
+Bitboard legal_targets(const Position& pos, Bitboard occupied, Bitboard checkers, Bitboard target) {
+    Color  us  = pos.side_to_move();
+    Square ksq = pos.king_square(us);
+
+    assert(!(target & pos.pieces(us)));
+    assert(Type != CAPTURES || !(target & ~occupied));
 
     // Every remaining check must be blocked or captured.
     while (checkers)
@@ -44,12 +52,19 @@ Bitboard legal_targets(const Position& pos, Bitboard occupied, Bitboard checkers
     }
 
     // Placing a piece between an unobstructed cannon and our king creates a check.
-    Bitboard cannons = attacks_bb(ROOK, ksq, occupied) & pos.pieces(~us, CANNON);
-    while (cannons)
-    {
-        Square s = pop_lsb(cannons);
-        target &= ~(between_bb(ksq, s) ^ square_bb(s));
-    }
+    // Captures only land on occupied squares, so they can never block an unobstructed cannon.
+    if constexpr (Type != CAPTURES)
+        if (target)
+        {
+            Bitboard cannons = attacks_bb(ROOK, ksq) & pos.pieces(~us, CANNON);
+            while (cannons)
+            {
+                Square   s       = pop_lsb(cannons);
+                Bitboard between = between_bb(ksq, s) ^ square_bb(s);
+                if (!(between & occupied))
+                    target &= ~between;
+            }
+        }
 
     return target;
 }
@@ -63,6 +78,71 @@ Move* generate_moves(const Position& pos,
                      Bitboard        safeTarget) {
 
     static_assert(Pt != KING, "Unsupported piece type in generate_moves()");
+
+#ifdef USE_AVX512ICL
+    if constexpr (Pt == ROOK || Pt == CANNON)
+    {
+        using namespace Geometry;
+
+        Bitboard bb = pos.pieces(us, Pt);
+        if (!bb)
+            return moveList;
+
+        const auto&   board       = pos.piece_array();
+        const __m512i board_lo    = _mm512_loadu_si512(board.data());
+        const __m512i board_hi    = _mm512_loadu_si512(board.data() + 64);
+        const __m512i colorBit    = _mm512_set1_epi8(8);
+        const bool    hasSafeMask = Type == EVASIONS || (Type == QUIETS && safeTarget != target);
+
+        while (bb)
+        {
+            const Square  from    = pop_lsb(bb);
+            const __m512i squares = rayspace_permutation_for(from);
+            const __m512i pieces  = permute_board(squares, board_lo, board_hi);
+            const u64     occ     = non_zero(pieces) & ORTH_MASK;
+
+            u64 mask = 0;
+            if constexpr (Type != QUIETS)
+            {
+                const u64 first = find_first(occ);
+                const u64 cand  = Pt == ROOK ? first : find_first(occ ^ first);
+                const u64 enemy = us == WHITE ? _mm512_test_epi8_mask(pieces, colorBit)
+                                              : _mm512_testn_epi8_mask(pieces, colorBit);
+                mask |= cand & enemy;
+            }
+            if constexpr (Type != CAPTURES)
+            {
+                const u64 o = occ | OrthSentinel[from];
+                mask |= (o - LANE_ONE) & ~o;
+            }
+
+            if (!mask)
+                continue;
+
+            if (constrained & from)
+            {
+                const Bitboard occupied = pos.pieces() ^ from;
+                const Bitboard legal    = legal_targets<Type>(
+                  pos, occupied, pos.checkers_to(~us, pos.king_square(us), occupied), target);
+                if (!legal)
+                    continue;
+                const u64 lt64 = _mm512_cmplt_epu8_mask(squares, _mm512_set1_epi8(64));
+                mask &= ray_bitboard_mask(squares, lt64, legal);
+            }
+            else if (hasSafeMask)
+            {
+                if (!safeTarget)
+                    continue;
+                const u64 lt64 = _mm512_cmplt_epu8_mask(squares, _mm512_set1_epi8(64));
+                mask &= ray_bitboard_mask(squares, lt64, safeTarget);
+            }
+
+            moveList = emit_orth_moves(moveList, from, squares, mask);
+        }
+
+        return moveList;
+    }
+#endif
 
     Bitboard bb = pos.pieces(us, Pt);
 
@@ -90,7 +170,8 @@ Move* generate_moves(const Position& pos,
         if (b && (constrained & from))
         {
             Bitboard occupied = pos.pieces() ^ from;
-            b &= legal_targets(pos, occupied, pos.checkers_to(~us, pos.king_square(us), occupied));
+            b = legal_targets<Type>(pos, occupied,
+                                    pos.checkers_to(~us, pos.king_square(us), occupied), b);
         }
 
         while (b)
@@ -123,12 +204,18 @@ Move* generate(const Position& pos, Move* moveList) {
                                            : ~pos.pieces();  // QUIETS
 
     Bitboard constrained = pos.blockers_for_king(us);
-    // Moving a checking cannon's screen also changes the set of legal targets.
-    Bitboard checkers = pos.checkers() & pos.pieces(~us, CANNON);
-    while (checkers)
-        constrained |= between_bb(ksq, pop_lsb(checkers)) & pos.pieces(us);
+    if constexpr (Type == EVASIONS)
+    {
+        // Moving a checking cannon's screen also changes the set of legal targets.
+        Bitboard checkers = pos.checkers() & pos.pieces(~us, CANNON);
+        while (checkers)
+            constrained |= between_bb(ksq, pop_lsb(checkers)) & pos.pieces(us);
+    }
 
-    Bitboard safeTarget = target & legal_targets(pos, pos.pieces(), pos.checkers());
+    Bitboard safeTarget = target;
+    if constexpr (Type != CAPTURES)
+        safeTarget = legal_targets<Type>(pos, pos.pieces(),
+                                         Type == EVASIONS ? pos.checkers() : Bitboard(0), target);
 
     moveList = generate_moves<PAWN, Type>(pos, moveList, target, us, constrained, safeTarget);
     moveList = generate_moves<BISHOP, Type>(pos, moveList, target, us, constrained, safeTarget);

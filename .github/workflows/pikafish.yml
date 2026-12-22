@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - master
+  workflow_dispatch: 
 
 jobs:
   Pikafish-x86-64:
@@ -42,6 +43,13 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           LLVM_VERSION=23
+          # The ubuntu-24.04 runner image's Microsoft apt source can return 403,
+          # which fails apt-get update inside llvm.sh. It is not needed to build.
+          for f in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            if [ -f "$f" ] && grep -q 'packages.microsoft.com' "$f"; then
+              sudo rm -f "$f"
+            fi
+          done
           curl -s https://apt.llvm.org/llvm.sh | sudo bash -s -- $LLVM_VERSION
           sudo apt install -y libc++-$LLVM_VERSION-dev libc++abi-$LLVM_VERSION-dev libunwind-$LLVM_VERSION-dev
           echo "EXTRACXXFLAGS=-stdlib=libc++" >> $GITHUB_ENV
@@ -50,7 +58,7 @@ jobs:
 
       - name: Compile universal build
         run: |
-          make -j4 build EXE=$EXE
+          make -j$(nproc) build EXE=$EXE
           make strip EXE=$EXE
           cp $EXE ../
 
@@ -81,7 +89,7 @@ jobs:
 
       - name: Compile universal build
         run: |
-          make -j3 macos-lipo EXE=$EXE
+          make -j$(sysctl -n hw.logicalcpu) macos-lipo EXE=$EXE
           make strip EXE=$EXE
           cp $EXE ../
 
@@ -121,7 +129,7 @@ jobs:
       - name: Compile universal build
         run: |
           export PATH=${{ env.ANDROID_NDK_BIN }}:$PATH
-          make -j4 build EXE=$EXE
+          make -j$(nproc) build EXE=$EXE
           make strip EXE=$EXE
           cp $EXE ../
 

@@ -218,11 +218,18 @@ class ValueList {
     void push_back_if_lt(const T& value, const T& max) {
         assert(size_ < MaxSize);
         values_[size_] = value;
-        size_ += (value < max);
+        size_ += value < max;
     }
     const T* begin() const { return values_; }
     const T* end() const { return values_ + size_; }
     const T& operator[](int index) const { return values_[index]; }
+
+    T* make_space(usize count) {
+        T* result = &values_[size_];
+        size_ += count;
+        assert(size_ <= MaxSize);
+        return result;
+    }
 
    private:
     T     values_[MaxSize];

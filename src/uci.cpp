@@ -163,16 +163,6 @@ void UCIEngine::loop() {
             engine.trace_eval();
         else if (token == "compiler")
             sync_cout << compiler_info() << sync_endl;
-        else if (token == "export_net")
-        {
-            std::optional<std::filesystem::path> file;
-            std::string                          filename;
-
-            if (is >> filename)
-                file = path_from_utf8(filename);
-
-            apply_idle([&] { engine.save_network(file); });
-        }
         else if (token == "--help" || token == "help" || token == "--license" || token == "license")
             sync_cout
               << "\nPikafish is a powerful xiangqi engine for playing and analyzing."
@@ -545,8 +535,8 @@ WinRateParams win_rate_params(const Position& pos) {
     constexpr double as[] = {220.59891365, -810.35730430, 928.68185198, 79.83955423};
     constexpr double bs[] = {61.99287416, -233.72674182, 325.85508322, -68.72720854};
 
-    double a = (((as[0] * m + as[1]) * m + as[2]) * m) + as[3];
-    double b = (((bs[0] * m + bs[1]) * m + bs[2]) * m) + bs[3];
+    double a = ((as[0] * m + as[1]) * m + as[2]) * m + as[3];
+    double b = ((bs[0] * m + bs[1]) * m + bs[2]) * m + bs[3];
 
     return {a, b};
 }

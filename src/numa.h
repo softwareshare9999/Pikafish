@@ -607,7 +607,7 @@ class NumaConfig {
             if (cpus.empty())
                 continue;
 
-            usize lastProcGroupIndex = *(cpus.begin()) / WIN_PROCESSOR_GROUP_SIZE;
+            usize lastProcGroupIndex = *cpus.begin() / WIN_PROCESSOR_GROUP_SIZE;
             for (CpuIndex c : cpus)
             {
                 const usize procGroupIndex = c / WIN_PROCESSOR_GROUP_SIZE;
@@ -642,8 +642,12 @@ class NumaConfig {
     // ','-separated cpu indices
     // supports "first-last" range syntax for cpu indices
     // For example "0-15,128-143:16-31,144-159:32-47,160-175:48-63,176-191"
+    // Only processors that exist on this system are accepted.
     static std::optional<NumaConfig> from_string(const std::string& s) {
         NumaConfig cfg = empty();
+
+        // Binding a thread to processors that do not exist would fail
+        const NumaConfig systemCfg = from_system(SystemNumaPolicy{}, false);
 
         NumaIndex n = 0;
         for (auto&& nodeStr : split(s, ":"))
@@ -652,7 +656,8 @@ class NumaConfig {
             if (!indices.empty())
             {
                 for (auto idx : indices)
-                    if (!cfg.add_cpu_to_node(n, CpuIndex(idx)))
+                    if (!systemCfg.is_cpu_assigned(CpuIndex(idx))
+                        || !cfg.add_cpu_to_node(n, CpuIndex(idx)))
                         return std::nullopt;
 
                 n += 1;
@@ -899,7 +904,7 @@ class NumaConfig {
             GROUP_AFFINITY affinity;
             std::memset(&affinity, 0, sizeof(GROUP_AFFINITY));
             // We use an ordered set to be sure to get the smallest cpu number here.
-            const usize forcedProcGroupIndex = *(nodes[n].begin()) / WIN_PROCESSOR_GROUP_SIZE;
+            const usize forcedProcGroupIndex = *nodes[n].begin() / WIN_PROCESSOR_GROUP_SIZE;
             affinity.Group                   = static_cast<WORD>(forcedProcGroupIndex);
             for (CpuIndex c : nodes[n])
             {
@@ -1037,8 +1042,8 @@ class NumaConfig {
                 auto cfirst = str_to_size_t(std::string(parts[0]));
                 auto clast  = str_to_size_t(std::string(parts[1]));
                 if (cfirst.has_value() && clast.has_value() && *clast - *cfirst < MaxIndices)
-                    for (usize c = *cfirst; c <= *clast; ++c)
-                        indices.emplace_back(c);
+                    for (usize i = 0; i <= *clast - *cfirst; ++i)
+                        indices.emplace_back(*cfirst + i);
             }
         }
 
@@ -1479,7 +1484,7 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
    public:
     using ReplicatorFuncType = std::function<T(const T&)>;
 
-    LazyNumaReplicatedSystemWide(NumaReplicationContext& ctx, std::unique_ptr<T>&& source) :
+    LazyNumaReplicatedSystemWide(NumaReplicationContext& ctx, LargePagePtr<T>&& source) :
         NumaReplicatedBase(ctx) {
         prepare_replicate_from(std::move(source));
     }
@@ -1497,7 +1502,7 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
         return *this;
     }
 
-    LazyNumaReplicatedSystemWide& operator=(std::unique_ptr<T>&& source) {
+    LazyNumaReplicatedSystemWide& operator=(LargePagePtr<T>&& source) {
         prepare_replicate_from(std::move(source));
 
         return *this;
@@ -1531,7 +1536,7 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
 
     template<typename FuncT>
     void modify_and_replicate(FuncT&& f) {
-        auto source = std::make_unique<T>(*instances[0]);
+        auto source = make_unique_large_page<T>(*instances[0]);
         std::forward<FuncT>(f)(*source);
         prepare_replicate_from(std::move(source));
     }
@@ -1539,7 +1544,7 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
     void on_numa_config_changed() override {
         // Use the first one as the source. It doesn't matter which one we use,
         // because they all must be identical, but the first one is guaranteed to exist.
-        auto source = std::make_unique<T>(*instances[0]);
+        auto source = make_unique_large_page<T>(*instances[0]);
         prepare_replicate_from(std::move(source));
     }
 
@@ -1576,7 +1581,7 @@ class LazyNumaReplicatedSystemWide: public NumaReplicatedBase {
         });
     }
 
-    void prepare_replicate_from(std::unique_ptr<T>&& source) {
+    void prepare_replicate_from(LargePagePtr<T>&& source) {
         instances.clear();
 
         const NumaConfig& cfg = get_numa_config();
