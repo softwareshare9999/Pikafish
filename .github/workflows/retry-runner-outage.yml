@@ -44,7 +44,7 @@ jobs:
             }
 
             core.info(`Rerunning failed jobs of run ${run.id} (attempt ${run.run_attempt}).`);
-            await github.rest.actions.rerunFailedJobs({
+            await github.rest.actions.reRunWorkflowFailedJobs({
               owner: context.repo.owner,
               repo: context.repo.repo,
               run_id: run.id,
