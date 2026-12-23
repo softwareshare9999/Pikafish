@@ -800,6 +800,7 @@ Value Search::Worker::search(
     ss->statScore       = 0;
     (ss + 2)->cutoffCnt = 0;
     (ss + 1)->priorNMPFailHigh = 0;
+    ss->evalRecord             = VALUE_NONE;
 
     bestValue = -VALUE_INFINITE;
     maxValue  = VALUE_INFINITE;
@@ -830,11 +831,10 @@ Value Search::Worker::search(
     else
     {
         // Never assume anything about values stored in TT
-        unadjustedStaticEval = ttHit && is_valid(ttData.eval) ? ttData.eval : evaluate(pos);
+        unadjustedStaticEval = is_valid(ttData.eval) ? ttData.eval : evaluate(pos);
         ss->staticEval       = to_corrected_static_eval(unadjustedStaticEval, correctionValue);
         // ttValue can be used as a better position evaluation
-        eval =
-          ttHit && supports_eval_adjustment(ttData, ss->staticEval) ? ttData.value : ss->staticEval;
+        eval = supports_eval_adjustment(ttData, ss->staticEval) ? ttData.value : ss->staticEval;
 
         // Static evaluation is saved as it was before adjustment by correction history
         if (!ttHit)
@@ -859,6 +859,21 @@ Value Search::Worker::search(
         depth++;
     if (priorReduction >= 2 && depth >= 2 && staticEvalDiff > 194)
         depth--;
+
+    // A reduced move whose static eval gain beats that of every reduced
+    // sibling before it gets one ply back.
+    if (priorReduction >= 1 && !ss->inCheck && !(ss - 1)->inCheck && !(ss - 1)->excludedMove)
+    {
+        const Value gain = -staticEvalDiff;
+
+        if (!is_valid((ss - 1)->evalRecord))
+            (ss - 1)->evalRecord = gain;
+        else if (gain > (ss - 1)->evalRecord)
+        {
+            (ss - 1)->evalRecord = gain;
+            depth++;
+        }
+    }
 
     // Step 6. At non-PV nodes we check for an early TT cutoff. Note that we
     //         always check the validity of the TT value because of access races.
@@ -995,7 +1010,7 @@ Value Search::Worker::search(
         }
         // If the null move search only just failed low, a real move is likely
         // to hold beta, so search the rest of the node one ply shallower.
-        else if (nullValue < beta && nullValue >= beta - 57 && depth >= 2)
+        else if (nullValue >= beta - 57 && depth >= 2)
             depth--;
     }
 
@@ -1632,14 +1647,13 @@ Value Search::Worker::qsearch(Position& pos, Stack* ss, Value alpha, Value beta)
         const auto correctionValue = correction_value(*this, pos, ss);
 
         // Never assume anything about values stored in TT
-        unadjustedStaticEval = ttHit && is_valid(ttData.eval) ? ttData.eval : evaluate(pos);
+        unadjustedStaticEval = is_valid(ttData.eval) ? ttData.eval : evaluate(pos);
         ss->staticEval       = to_corrected_static_eval(unadjustedStaticEval, correctionValue);
 
         // ttValue can be used as a better position evaluation
-        bestValue =
-          ttHit && supports_eval_adjustment(ttData, ss->staticEval) && !is_decisive(ttData.value)
-            ? ttData.value
-            : ss->staticEval;
+        bestValue = supports_eval_adjustment(ttData, ss->staticEval) && !is_decisive(ttData.value)
+                    ? ttData.value
+                    : ss->staticEval;
 
         // Stand pat. Return immediately if static value is at least beta
         if (bestValue >= beta)
@@ -2081,7 +2095,7 @@ bool RootMove::extract_ponder_from_tt(const TranspositionTable& tt, Position& po
     if (!pos.rule_judge(_, 1))
     {
         auto [ttHit, ttData, ttWriter] = tt.probe(pos.key());
-        if (ttHit && ttData.move && pos.legal(ttData.move))
+        if (ttData.move && pos.legal(ttData.move))
             pv.push_back(ttData.move);
     }
 
