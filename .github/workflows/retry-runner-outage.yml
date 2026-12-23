@@ -1,0 +1,51 @@
+name: Retry runner acquisition failures
+
+# GitHub-hosted macOS runners are occasionally unavailable, and the job is
+# cancelled before running any step ("The job was not acquired by Runner of
+# type hosted"). Retry such runs a few times so a transient capacity shortage
+# does not leave a release without macOS binaries.
+
+on:
+  workflow_run:
+    workflows: ["Pikafish"]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 4
+    runs-on: ubuntu-slim
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            const run = context.payload.workflow_run;
+            const { data } = await github.rest.actions.listJobsForWorkflowRunAttempt({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: run.id,
+              attempt_number: run.run_attempt,
+              per_page: 100,
+            });
+
+            const failed = data.jobs.filter(
+              (job) => job.conclusion === 'failure' || job.conclusion === 'cancelled'
+            );
+            const neverStarted =
+              failed.length > 0 && failed.every((job) => (job.steps || []).length === 0);
+
+            if (!neverStarted) {
+              core.info('Not a runner acquisition failure; not retrying.');
+              return;
+            }
+
+            core.info(`Rerunning failed jobs of run ${run.id} (attempt ${run.run_attempt}).`);
+            await github.rest.actions.rerunFailedJobs({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: run.id,
+            });
