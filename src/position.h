@@ -120,6 +120,7 @@ class Position {
 
     // Checking
     Bitboard checkers() const;
+    void     ensure_extra_bitboards() const;
     Bitboard blockers_for_king(Color c) const;
     Bitboard check_squares(PieceType pt) const;
     Bitboard pinners(Color c) const;
@@ -183,6 +184,7 @@ class Position {
     // Initialization helpers (used while setting up a position)
     void set_state() const;
     void set_extra_bitboards() const;
+    void compute_extra_bitboards() const;
     void compute_threats() const;
 
     // Other helpers
@@ -315,11 +317,25 @@ inline Bitboard Position::threats_by(PieceType pt) const {
 
 inline Bitboard Position::checkers() const { return st->checkersBB; }
 
-inline Bitboard Position::blockers_for_king(Color c) const { return st->blockersForKing[c]; }
+inline void Position::ensure_extra_bitboards() const {
+    if (!st->checkSquares[ROOK])
+        compute_extra_bitboards();
+}
 
-inline Bitboard Position::pinners(Color c) const { return st->pinners[c]; }
+inline Bitboard Position::blockers_for_king(Color c) const {
+    assert(st->checkSquares[ROOK]);
+    return st->blockersForKing[c];
+}
 
-inline Bitboard Position::check_squares(PieceType pt) const { return st->checkSquares[pt]; }
+inline Bitboard Position::pinners(Color c) const {
+    assert(st->checkSquares[ROOK]);
+    return st->pinners[c];
+}
+
+inline Bitboard Position::check_squares(PieceType pt) const {
+    assert(st->checkSquares[ROOK]);
+    return st->checkSquares[pt];
+}
 
 inline Key Position::key() const { return adjust_key60(st->key); }
 
@@ -364,6 +380,8 @@ inline bool Position::gives_check(Move m) const {
     const auto test = [](const Bitboard& b, Square s) {
         return bool((u64(b >> (int(s) & 64)) >> (int(s) & 63)) & 1);
     };
+
+    ensure_extra_bitboards();
 
     const Square    from      = m.from_sq();
     const Square    to        = m.to_sq();
