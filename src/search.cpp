@@ -360,7 +360,12 @@ bool Search::Worker::iterative_deepening() {
 
     ss->pv = &pv;
 
-    usize multiPV = usize(options["MultiPV"]);
+    usize         multiPV = usize(options["MultiPV"]);
+    Search::Skill skill{int(options["Skill Level"]),
+                        options["UCI_LimitStrength"] ? int(options["UCI_Elo"]) : 0};
+
+    if (skill.enabled())
+        multiPV = std::max(multiPV, usize(4));
 
     multiPV = std::min(multiPV, rootMoves.size());
 
