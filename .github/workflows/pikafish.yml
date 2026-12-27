@@ -69,33 +69,6 @@ jobs:
           name: ${{ env.EXE }}
           path: ${{ env.EXE }}
 
-  Pikafish-MacOS:
-    name: MacOS-universal
-    runs-on: macos-15-intel
-    env:
-      COMP: clang
-      EXE: Pikafish-MacOS-universal
-    defaults:
-      run:
-        working-directory: src
-        shell: bash
-
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Compile universal build
-        run: |
-          make -j$(sysctl -n hw.logicalcpu) macos-lipo EXE=$EXE
-          make strip EXE=$EXE
-          cp $EXE ../
-
-      # Artifacts automatically get zipped.
-      # To avoid double-zipping, we use the unzipped directory
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ env.EXE }}
-          path: ${{ env.EXE }}
-
   Pikafish-Android:
     name: Android-arm64-universal
     runs-on: ubuntu-latest
@@ -139,7 +112,7 @@ jobs:
   Pikafish:
     name: Pikafish
     runs-on: ubuntu-slim
-    needs: [Pikafish-x86-64, Pikafish-MacOS, Pikafish-Android]
+    needs: [Pikafish-x86-64, Pikafish-Android]
 
     steps:
       - uses: actions/checkout@v7
