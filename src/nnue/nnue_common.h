@@ -123,7 +123,7 @@ inline void read_little_endian(std::istream& stream, IntType* out, usize count) 
 // The rows of weights that an update of an accumulator subtracts and adds. Both lists begin in the
 // middle and grow outwards, so that in the end they lie side by side, whatever their sizes are.
 struct RowLists {
-    static constexpr int   MaxRows = 32 + 64;
+    static constexpr int   MaxRows = 32 + 83;
     static constexpr usize RowSize = 1024;
 
     const i8** removed = rows + MaxRows;  // the row listed last
@@ -163,6 +163,15 @@ struct RowLists {
         for (usize line = 0; line < FetchedLines; ++line)
             prefetch(r + line * CacheLineSize);
         return r;
+    }
+
+    // Changes the rows of threats over to those of the other perspective: another one of the same
+    // block of four, see FullThreats
+    void turn(bool sameHalf) {
+        const std::uintptr_t change = (sameHalf ? 1 : 3) * RowSize;
+
+        for (const i8** r = removed; r < added; ++r)
+            *r = reinterpret_cast<const i8*>(reinterpret_cast<std::uintptr_t>(*r) ^ change);
     }
 };
 
