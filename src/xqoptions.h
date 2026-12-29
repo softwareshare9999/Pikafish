@@ -10,8 +10,9 @@
 
 #include <algorithm>
 
+#include "misc.h"
 #include "search.h"
-#include "xqconfig.h"
+#include "types.h"
 
 namespace Stockfish {
 

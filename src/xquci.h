@@ -8,7 +8,7 @@
 #ifndef XQUCI_H_INCLUDED
 #define XQUCI_H_INCLUDED
 
-#include <sstream>
+#include <iosfwd>
 #include <string>
 
 #include "types.h"

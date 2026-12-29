@@ -5,6 +5,7 @@
 #include "xquci.h"
 
 #include <cmath>
+#include <sstream>
 
 #include "xqoptions.h"
 

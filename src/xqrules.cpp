@@ -7,6 +7,8 @@
 
 #include "position.h"
 
+#include <assert.h>
+
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
@@ -17,7 +19,10 @@
 #include <vector>
 
 #include "attacks.h"
+#include "bitboard.h"
+#include "misc.h"
 #include "movegen.h"
+#include "types.h"
 #include "xqconfig.h"
 
 namespace Stockfish {

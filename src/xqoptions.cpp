@@ -5,9 +5,13 @@
 #include "xqoptions.h"
 
 #include <algorithm>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include "misc.h"
 #include "ucioption.h"
+#include "xqconfig.h"
 
 namespace Stockfish {
 
