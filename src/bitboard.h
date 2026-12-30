@@ -59,17 +59,24 @@ constexpr Bitboard Rank8BB = Rank0BB << (FILE_NB * 8);
 constexpr Bitboard Rank9BB = Rank0BB << (FILE_NB * 9);
 
 
-constexpr Bitboard PawnFileBB = FileABB | FileCBB | FileEBB | FileGBB | FileIBB;
-constexpr Bitboard HalfBB[2]  = {Rank0BB | Rank1BB | Rank2BB | Rank3BB | Rank4BB,
-                                 Rank5BB | Rank6BB | Rank7BB | Rank8BB | Rank9BB};
-constexpr Bitboard PawnBB[2]  = {HalfBB[BLACK] | ((Rank3BB | Rank4BB) & PawnFileBB),
-                                 HalfBB[WHITE] | ((Rank6BB | Rank5BB) & PawnFileBB)};
+constexpr Bitboard PawnFileBB         = FileABB | FileCBB | FileEBB | FileGBB | FileIBB;
+constexpr Bitboard HalfBB[COLOR_NB]   = {Rank0BB | Rank1BB | Rank2BB | Rank3BB | Rank4BB,
+                                         Rank5BB | Rank6BB | Rank7BB | Rank8BB | Rank9BB};
+constexpr Bitboard BoardBB            = HalfBB[WHITE] | HalfBB[BLACK];
+constexpr Bitboard PawnBB[COLOR_NB]   = {HalfBB[BLACK] | ((Rank3BB | Rank4BB) & PawnFileBB),
+                                         HalfBB[WHITE] | ((Rank6BB | Rank5BB) & PawnFileBB)};
+constexpr Bitboard BishopBB[COLOR_NB] = {
+  ((Rank0BB | Rank4BB) & (FileCBB | FileGBB)) | (Rank2BB & (FileABB | FileEBB | FileIBB)),
+  ((Rank5BB | Rank9BB) & (FileCBB | FileGBB)) | (Rank7BB & (FileABB | FileEBB | FileIBB))};
+constexpr Bitboard AdvisorBB[COLOR_NB] = {
+  ((Rank0BB | Rank2BB) & (FileDBB | FileFBB)) | (Rank1BB & FileEBB),
+  ((Rank7BB | Rank9BB) & (FileDBB | FileFBB)) | (Rank8BB & FileEBB)};
 
 constexpr auto SquareBB = [] {
-    std::array<Bitboard, SQUARE_NB> SquareBB{};
+    std::array<Bitboard, SQUARE_NB> t{};
     for (Square s = SQ_A0; s <= SQ_I9; ++s)
-        SquareBB[s] = (Bitboard(1ULL) << u8(s));
-    return SquareBB;
+        t[s] = (Bitboard(1ULL) << u8(s));
+    return t;
 }();
 
 constexpr Bitboard square_bb(Square s) {
@@ -143,11 +150,11 @@ constexpr int distance<Rank>(Square x, Square y) {
 }
 
 constexpr auto SquareDistance = [] {
-    std::array<std::array<u8, SQUARE_NB>, SQUARE_NB> SquareDistance{};
+    std::array<std::array<u8, SQUARE_NB>, SQUARE_NB> t{};
     for (Square s1 = SQ_A0; s1 <= SQ_I9; ++s1)
         for (Square s2 = SQ_A0; s2 <= SQ_I9; ++s2)
-            SquareDistance[s1][s2] = std::max(distance<File>(s1, s2), distance<Rank>(s1, s2));
-    return SquareDistance;
+            t[s1][s2] = std::max(distance<File>(s1, s2), distance<Rank>(s1, s2));
+    return t;
 }();
 
 template<>
@@ -180,6 +187,10 @@ inline Square lsb(u64 b) {
     _BitScanForward64(&idx, b);
     return Square(idx);
 
+#elif defined(USE_PEXT)
+
+    return Square(_tzcnt_u64(b));
+
 #else  // Assumed gcc or compatible compiler
 
     return Square(__builtin_ctzll(b));
@@ -196,6 +207,12 @@ inline Square lsb(Bitboard b) {
     if (b._Word[0])
         return lsb(b._Word[0]);
     return Square(lsb(b._Word[1]) + 64);
+
+#elif defined(USE_PEXT)  // BMI1 tzcnt is defined for 0
+
+    const u64 lo = u64(b);
+    const u64 hi = u64(b >> 64);
+    return Square(lo ? _tzcnt_u64(lo) : _tzcnt_u64(hi) + 64);
 
 #else  // Assumed gcc or compatible compiler
 

@@ -74,24 +74,6 @@ constexpr std::string_view PieceToChar(" RACPNBK racpnbk");
 static constexpr Piece Pieces[] = {W_ROOK, W_ADVISOR, W_CANNON, W_PAWN, W_KNIGHT, W_BISHOP, W_KING,
                                    B_ROOK, B_ADVISOR, B_CANNON, B_PAWN, B_KNIGHT, B_BISHOP, B_KING};
 
-// Pack pieces into nibbles: lower half of the board to even nibbles, upper half to odd nibbles
-template<usize N>
-inline std::array<u8, SQUARE_NB / 2> pack_pieces(const std::array<Piece, N>& arr) {
-    static_assert(N >= SQUARE_NB);
-    std::array<u8, SQUARE_NB / 2> p;
-    int                           k = 0;
-    for (; k + 8 <= SQUARE_NB / 2; k += 8)
-    {
-        u64 a, b;
-        memcpy(&a, &arr[k], 8);
-        memcpy(&b, &arr[k + SQUARE_NB / 2], 8);
-        a |= b << 4;
-        memcpy(&p[k], &a, 8);
-    }
-    for (; k < SQUARE_NB / 2; ++k)
-        p[k] = u8(arr[k]) | (u8(arr[k + SQUARE_NB / 2]) << 4);
-    return p;
-}
 }  // namespace
 
 // Returns an ASCII representation of the position
@@ -294,10 +276,12 @@ void Position::compute_check_info() const {
 
     Square ksq = king_square(~sideToMove);
 
+    const auto [rookAtt, cannonAtt] = SliderMagics[ksq].attack_bb_both(ksq, pieces());
+
     st->checkSquares[PAWN]   = attacks_bb(PAWN_TO, ksq, sideToMove);
     st->checkSquares[KNIGHT] = attacks_bb(KNIGHT_TO, ksq, pieces());
-    st->checkSquares[CANNON] = attacks_bb(CANNON, ksq, pieces());
-    st->checkSquares[ROOK]   = attacks_bb(ROOK, ksq, pieces());
+    st->checkSquares[CANNON] = cannonAtt;
+    st->checkSquares[ROOK]   = rookAtt;
     st->checkSquares[KING] = st->checkSquares[ADVISOR] = st->checkSquares[BISHOP] = 0;
 
     Bitboard hollowCannons = st->checkSquares[ROOK] & pieces(sideToMove, CANNON);
@@ -374,8 +358,6 @@ void Position::set_state() const {
             }
         }
     }
-
-    st->piecePlacement = pack_pieces(board);
 }
 
 
@@ -420,29 +402,50 @@ string Position::fen() const {
 template<Color c>
 void Position::update_blockers() const {
 
-    Square ksq             = king_square(c);
-    st->blockersForKing[c] = 0;
-    st->pinners[~c]        = 0;
+    const Square   ksq       = king_square(c);
+    const Bitboard rookLines = attacks_bb(ROOK, ksq);
+    const Bitboard themBB    = pieces(~c);
+    const Bitboard usBB      = pieces(c);
+    const Bitboard allPieces = pieces();
 
-    // Snipers are pieces that attack 's' when a piece and other pieces are removed
-    Bitboard snipers   = ((attacks_bb(ROOK, ksq) & (pieces(ROOK) | pieces(CANNON) | pieces(KING)))
-                          | (attacks_bb(KNIGHT, ksq) & pieces(KNIGHT)))
-                       & pieces(~c);
-    Bitboard occupancy = pieces() ^ (snipers & ~pieces(CANNON));
+    Bitboard blockers = 0;
+    Bitboard pinners  = 0;
 
-    while (snipers)
+    // Non-cannon snipers (rooks, enemy king, knights)
+    Bitboard nonCannonSnipers =
+      ((rookLines & pieces(ROOK, KING)) | (attacks_bb(KNIGHT, ksq) & pieces(KNIGHT))) & themBB;
+    const Bitboard occupancy = allPieces ^ nonCannonSnipers;
+
+    while (nonCannonSnipers)
     {
-        Square   sniperSq = pop_lsb(snipers);
-        bool     isCannon = type_of(piece_on(sniperSq)) == CANNON;
-        Bitboard b = between_bb(ksq, sniperSq) & (isCannon ? pieces() ^ sniperSq : occupancy);
+        const Square   sniperSq = pop_lsb(nonCannonSnipers);
+        const Bitboard b        = between_bb(ksq, sniperSq) & occupancy;
 
-        if (b && ((!isCannon && !more_than_one(b)) || (isCannon && popcount(b) == 2)))
+        if (b && !more_than_one(b))
         {
-            st->blockersForKing[c] |= b;
-            if (b & pieces(c))
-                st->pinners[~c] |= sniperSq;
+            blockers |= b;
+            if (b & usBB)
+                pinners |= sniperSq;
         }
     }
+
+    // Cannon snipers require two pieces strictly between ksq and sniperSq
+    Bitboard cannonSnipers = rookLines & pieces(CANNON) & themBB;
+    while (cannonSnipers)
+    {
+        const Square   sniperSq = pop_lsb(cannonSnipers);
+        const Bitboard b        = (between_bb(ksq, sniperSq) ^ sniperSq) & allPieces;
+
+        if (popcount(b) == 2)
+        {
+            blockers |= b;
+            if (b & usBB)
+                pinners |= sniperSq;
+        }
+    }
+
+    st->blockersForKing[c] = blockers;
+    st->pinners[~c]        = pinners;
 }
 
 
@@ -450,12 +453,11 @@ void Position::update_blockers() const {
 // Slider attacks use the occupied bitboard to indicate occupancy.
 Bitboard Position::attackers_to(Square s, Bitboard occupied) const {
 
+    const auto [rookAtt, cannonAtt] = SliderMagics[s].attack_bb_both(s, occupied);
     return (attacks_bb(PAWN_TO, s, WHITE) & pieces(WHITE, PAWN))
          | (attacks_bb(PAWN_TO, s, BLACK) & pieces(BLACK, PAWN))
-         | (attacks_bb(KNIGHT_TO, s, occupied) & pieces(KNIGHT))
-         | (attacks_bb(ROOK, s, occupied) & pieces(ROOK))
-         | (attacks_bb(CANNON, s, occupied) & pieces(CANNON))
-         | (attacks_bb(BISHOP, s, occupied) & pieces(BISHOP))
+         | (attacks_bb(KNIGHT_TO, s, occupied) & pieces(KNIGHT)) | (rookAtt & pieces(ROOK))
+         | (cannonAtt & pieces(CANNON)) | (attacks_bb(BISHOP, s, occupied) & pieces(BISHOP))
          | (attacks_bb(ADVISOR, s) & pieces(ADVISOR)) | (attacks_bb(KING, s) & pieces(KING));
 }
 
@@ -465,10 +467,10 @@ Bitboard Position::attackers_to(Square s, Bitboard occupied) const {
 // to indicate occupancy.
 Bitboard Position::checkers_to(Color c, Square s, Bitboard occupied) const {
 
+    const auto [rookAtt, cannonAtt] = SliderMagics[s].attack_bb_both(s, occupied);
     return ((attacks_bb(PAWN_TO, s, c) & pieces(PAWN))
-            | (attacks_bb(KNIGHT_TO, s, occupied) & pieces(KNIGHT))
-            | (attacks_bb(ROOK, s, occupied) & pieces(KING, ROOK))
-            | (attacks_bb(CANNON, s, occupied) & pieces(CANNON)))
+            | (attacks_bb(KNIGHT_TO, s, occupied) & pieces(KNIGHT)) | (rookAtt & pieces(KING, ROOK))
+            | (cannonAtt & pieces(CANNON)))
          & pieces(c);
 }
 
@@ -687,8 +689,6 @@ void Position::do_move(Move m, bool givesCheck, Dirties& dirties, const SharedHi
 
     clear_extra_bitboards();
 
-    st->piecePlacement = pack_pieces(board);
-
     assert(pos_is_ok());
 
     assert(dp.pc != NO_PIECE);
@@ -758,7 +758,7 @@ sf_always_inline void write_multiple_dirties(
     if constexpr (Incoming)
     {
         assert(dt_count <= 16);
-        assert(dts->list.size() - dt_count + 16 <= 96);
+        assert(dts->list.size() - dt_count + 16 <= DirtyThreatCapacity);
         const __m512i template_v     = _mm512_set1_epi32(static_cast<int>(dt_template.raw()));
         const __m512i threat_squares = _mm512_cvtepu8_epi32(comp_sq);
         const __m512i threat_pieces =
@@ -770,7 +770,7 @@ sf_always_inline void write_multiple_dirties(
     else
     {
         assert(dt_count <= 8);
-        assert(dts->list.size() - dt_count + 8 <= 96);
+        assert(dts->list.size() - dt_count + 8 <= DirtyThreatCapacity);
         const __m256i template_v = _mm256_set1_epi32(static_cast<int>(dt_template.raw()));
         const __m256i threat_squares =
           _mm256_slli_epi32(_mm256_cvtepu8_epi32(comp_sq), DirtyThreat::ThreatenedSqOffset);
@@ -802,7 +802,7 @@ sf_always_inline void write_pair_dirties(
     };
 
     auto* write = dts->list.make_space(dt_count);
-    assert(dts->list.size() - dt_count + 8 <= 96);
+    assert(dts->list.size() - dt_count + 8 <= DirtyThreatCapacity);
 
     const __m256i p1  = _mm256_slli_epi32(compress(sliders, pieces), DirtyThreat::PcOffset);
     const __m256i sq1 = compress(sliders, squares);
@@ -828,7 +828,7 @@ sf_always_inline void write_multiple_dirties(
   const RayBytes&, const RayBytes& pieces, u64 br, Piece pc, Square s, DirtyThreats* dts) {
     const int dt_count = int(_mm_popcnt_u64(br));
     auto*     write    = dts->list.make_space(dt_count);
-    assert(dts->list.size() - dt_count + 2 <= 96);
+    assert(dts->list.size() - dt_count + 2 <= DirtyThreatCapacity);
 
     const auto& perm = Geometry::Permutations[s];
 
@@ -950,7 +950,7 @@ sf_always_inline void update_focus_threats(Piece                   pc,
 
     if constexpr (ExcludeAxis)
     {
-        const u64 axis = ~orthogonal_axis_mask(squares, excludeSq);
+        const u64 axis = orthogonal_axis_exclude(s, excludeSq);
         write_discoveries<PutPiece>(s, squares, pieces, pbit, occupied, first & axis, second & axis,
                                     is_cannon, dts);
     }
@@ -967,7 +967,7 @@ Bitboard Position::add_threats(Bitboard attackers, DirtyThreats& dts) const {
 
     const BoardBytes before = load_board(board);
 
-    while (attackers && dts.list.size() + 8 <= 96)
+    while (attackers && dts.list.size() + 8 <= DirtyThreatCapacity)
     {
         const Square  s           = pop_lsb(attackers);
         const Piece   pc          = piece_on(s);
@@ -987,7 +987,7 @@ Bitboard Position::add_threats(Bitboard attackers, DirtyThreats& dts) const {
     #endif
 
 void update_piece_threats_on_move(
-  Position::BoardArray& board, Piece pc, Square from, Square to, DirtyThreats* const dts) {
+  std::array<Piece, 128>& board, Piece pc, Square from, Square to, DirtyThreats* const dts) {
     using namespace Geometry;
 
     const BoardBytes before = load_board(board);
@@ -995,8 +995,6 @@ void update_piece_threats_on_move(
     board[from] = NO_PIECE;
     board[to]   = pc;
 
-    // Permute both focus squares immediately while board registers are live (zero forwarding stall),
-    // then complete `from` before `to` to minimize live register pressure and avoid stack spills.
     const RayBytes src_squares = rayspace_permutation_for(from);
     const RayBytes dst_squares = rayspace_permutation_for(to);
     const RayBytes src_pieces  = permute_board(src_squares, before);
@@ -1006,12 +1004,12 @@ void update_piece_threats_on_move(
     update_focus_threats<true, true>(pc, to, dst_squares, dst_pieces, dts, from);
 }
 
-void update_piece_threats_on_capture(Position::BoardArray& board,
-                                     Piece                 pc,
-                                     Piece                 captured,
-                                     Square                from,
-                                     Square                to,
-                                     DirtyThreats* const   dts) {
+void update_piece_threats_on_capture(std::array<Piece, 128>& board,
+                                     Piece                   pc,
+                                     Piece                   captured,
+                                     Square                  from,
+                                     Square                  to,
+                                     DirtyThreats* const     dts) {
     using namespace Geometry;
 
     const BoardBytes before = load_board(board);
@@ -1034,13 +1032,12 @@ void update_piece_threats_on_capture(Position::BoardArray& board,
     const u64      diag1_empty = (~occupied) & DIAG1_MASK;
     const u64      is_cannon   = test_pbit(pbit, PBIT_CANNON);
 
+    const u64 raw_incoming = incoming_threats_raw(to, pbit, first, second, diag1_empty, is_cannon);
     const u64 old_outgoing =
       outgoing_threats(captured, to, pieces, occupied, first, second, diag1_empty);
-    const u64 old_incoming =
-      incoming_threats(captured, to, pieces, pbit, first, second, diag1_empty, is_cannon);
+    const u64 old_incoming = raw_incoming & incoming_keep_mask(captured, pieces);
     const u64 new_outgoing = outgoing_threats(pc, to, pieces, occupied, first, second, diag1_empty);
-    const u64 new_incoming =
-      incoming_threats(pc, to, pieces, pbit, first, second, diag1_empty, is_cannon);
+    const u64 new_incoming = raw_incoming & incoming_keep_mask(pc, pieces);
 
     write_multiple_dirties<false, false>(squares, pieces, old_outgoing, captured, to, dts);
     write_multiple_dirties<false, true>(squares, pieces, old_incoming, captured, to, dts);
@@ -1068,8 +1065,7 @@ void Position::update_piece_threats(Piece                     pc,
                                     [[maybe_unused]] Bitboard line) const {
     Bitboard occupied = pieces();
 
-    const Bitboard rAttacks = attacks_bb(ROOK, s, occupied);
-    const Bitboard cAttacks = attacks_bb(CANNON, s, occupied);
+    const auto [rAttacks, cAttacks] = SliderMagics[s].attack_bb_both(s, occupied);
 
     // Outgoing threats
     Bitboard threatened;
@@ -1246,9 +1242,8 @@ void Position::do_null_move() {
     st                    = &stateInfos[stateIdx];
 
     // Remaining fields are recomputed, invalidated or overwritten below.
-    std::memcpy(st, previousSt, offsetof(StateInfo, blockersForKing));
-    st->piecePlacement = previousSt->piecePlacement;
-    st->move           = previousSt->move;
+    std::memcpy(st, previousSt, offsetof(StateInfo, move));
+    st->move = Move::none();
 
     st->key ^= Zobrist::side;
 
@@ -1319,9 +1314,7 @@ bool Position::see_ge(Move m, int threshold) const {
     const u64      isCannon = mask_test_pbit(occ_orth, pbit, PBIT_CANNON);
     const u64      isKing   = mask_test_pbit(occ_orth, pbit, PBIT_KING);
 
-    const u64 nonCannonReachable =
-      first | DIAG1_MASK | (diag1_empty << 1) | (diag1_empty << 3) | rotl64(diag1_empty, 18);
-    u64 nonCannons = staticIn & nonCannonReachable;
+    u64 nonCannons = staticIn & non_cannon_reachable(first, diag1_empty);
     u64 cannons    = second & isCannon;
 
     // Flying general: if a king attacks `to` directly, include orthogonal king X-rays.
@@ -1391,17 +1384,10 @@ bool Position::see_ge(Move m, int threshold) const {
                 pinnerReady |= flag;
                 if (const Bitboard p = rawP & (pieces() ^ from ^ to))
                 {
-                    const RayBytes sq = rayspace_permutation_for(to);
-    #ifdef USE_AVX512ICL
-                    const u64 lt64 = _mm512_cmplt_epu8_mask(sq, _mm512_set1_epi8(64));
-                    const u64 proj = ray_bitboard_mask(sq, lt64, p) & initOccupied;
-                    rp             = int(_mm_popcnt_u64(proj)) == popcount(p) ? proj : ~0ULL;
-                    rb             = ray_bitboard_mask(sq, lt64, blockers_for_king(stm));
-    #else
-                    const u64 proj = ray_bitboard_mask(sq, p) & initOccupied;
-                    rp             = int(_mm_popcnt_u64(proj)) == popcount(p) ? proj : ~0ULL;
-                    rb             = ray_bitboard_mask(sq, blockers_for_king(stm));
-    #endif
+                    const RayBytes sq   = rayspace_permutation_for(to);
+                    const u64      proj = ray_bitboard_mask(sq, p) & initOccupied;
+                    rp                  = int(_mm_popcnt_u64(proj)) == popcount(p) ? proj : ~0ULL;
+                    rb                  = ray_bitboard_mask(sq, blockers_for_king(stm));
                 }
             }
 
@@ -1444,13 +1430,11 @@ bool Position::see_ge(Move m, int threshold) const {
     #endif
         occupied ^= pop_min_sq_bit(leastValuable, to);
 
-        // Unified 64-bit SWAR attacker refresh (no piece-type branching).
         const u64 oo = occupied & ORTH_MASK;
         const u64 f1 = find_first(oo);
         const u64 f2 = find_first(oo ^ f1);
         const u64 d1 = (~occupied) & DIAG1_MASK;
-        attackers    = (allNonCannon & (f1 | DIAG1_MASK | (d1 << 1) | (d1 << 3) | rotl64(d1, 18)))
-                     | (f2 & isCannon);
+        attackers    = (allNonCannon & non_cannon_reachable(f1, d1)) | (f2 & isCannon);
 
         stm = ~stm;
         attackers &= occupied;
@@ -1769,6 +1753,29 @@ Value Position::detect_chases(int d, int ply) {
 }
 
 
+// Whether the pieces stand as they did some plies ago. Asked to be sure when the keys say so,
+// which is rare. All moves since then are reversible, so they are taken back on a copy of the
+// board.
+sf_never_inline bool Position::same_placement(int plies) const {
+
+    assert(plies <= st->repWindow);
+
+    auto past = board;
+
+    for (int i = 0; i < plies; ++i)
+    {
+        const Move m = stateInfos[(stateIdx - i) & (MAX_HIST - 1)].move;
+
+        assert(past[m.from_sq()] == NO_PIECE);
+
+        past[m.from_sq()] = past[m.to_sq()];
+        past[m.to_sq()]   = NO_PIECE;
+    }
+
+    return past == board;
+}
+
+
 // Tests whether the position may end the game by rule 60, insufficient material, draw repetition,
 // perpetual check repetition or perpetual chase repetition that allows a player to claim a game result.
 bool Position::rule_judge(Value& result, int ply) {
@@ -1793,8 +1800,7 @@ bool Position::rule_judge(Value& result, int ply) {
 
             // Return a score if a position repeats once earlier but strictly
             // after the root, or repeats twice before or at the root.
-            if (stp->key == st->key && stp->piecePlacement == st->piecePlacement
-                && (++cnt == 2 || ply > i))
+            if (stp->key == st->key && same_placement(i) && (++cnt == 2 || ply > i))
             {
                 if (!checkThem && !checkUs)
                 {
@@ -1821,7 +1827,7 @@ bool Position::rule_judge(Value& result, int ply) {
                 {
                     // Not exceeding rule 60 and have the same previous step
                     if (st->rule60 < 120 && previous(1).key == previous(i + 1).key
-                        && previous(1).piecePlacement == previous(i + 1).piecePlacement)
+                        && previous(i).capturedPiece == NO_PIECE && previous(i).move == st->move)
                     {
                         // Even if we entering this loop again, it will not lead to a 3 fold repetition
                         int j = 2;
@@ -1980,14 +1986,14 @@ bool Position::pos_is_ok() const {
         || popcount(pieces(WHITE)) > 16 || popcount(pieces(BLACK)) > 16)
         assert(0 && "pos_is_ok: Bitboards");
 
-    for (PieceType p1 = PAWN; p1 <= KING; ++p1)
+    for (PieceType p1 = ROOK; p1 <= KING; ++p1)
         for (PieceType p2 = PieceType(p1 + 1); p2 <= KING; ++p2)
             if (pieces(p1) & pieces(p2))
                 assert(0 && "pos_is_ok: Bitboards");
 
     for (Piece pc : Pieces)
         if (pieceCount[pc] != popcount(pieces(color_of(pc), type_of(pc)))
-            || pieceCount[pc] != std::count(board.begin(), board.begin() + SQUARE_NB, pc))
+            || pieceCount[pc] != std::count(board.begin(), board.end(), pc))
             assert(0 && "pos_is_ok: Pieces");
 
     return true;

@@ -43,7 +43,7 @@ struct SharedHistories;
 // its previous state when we retract a move. Whenever a move is made on the
 // board (by calling Position::do_move), a StateInfo object must be passed.
 
-struct StateInfo {
+struct alignas(64) StateInfo {
 
     // Copied when making a move
     Key   pawnKey;
@@ -54,22 +54,27 @@ struct StateInfo {
     int   rule60;
     u16   repWindow;
 
-    // Not copied when making a move (will be recomputed anyhow)
-    Key                           key;
-    Bitboard                      checkersBB;
-    Bitboard                      blockersForKing[COLOR_NB];
-    Bitboard                      pinners[COLOR_NB];
-    Bitboard                      checkSquares[PIECE_TYPE_NB];
-    Bitboard                      threats[PIECE_TYPE_NB];
-    Piece                         capturedPiece;
-    Move                          move;
-    std::array<u8, SQUARE_NB / 2> piecePlacement;
+    // Recomputed by every move, but fits in the first cache line
+    Piece capturedPiece;
 
-    // Extended XQ rule state (not copied on do_move; filled while rolling back)
+    // Not copied when making a move (will be recomputed anyhow). A null move keeps the key.
+    alignas(64) Key key;
+    Bitboard checkersBB;
+    Move     move;  // The move that led here, set to Move::none() by a null move
+
+    // Extended XQ rule state (not copied on do_move; filled while rolling back).
+    // Occupies the tail padding before blockersForKing, so sizeof(StateInfo) is unchanged.
     u16 skyVictims;
     u16 skyCheckers;
     u16 skyChasers;
+
+    Bitboard blockersForKing[COLOR_NB];
+    Bitboard pinners[COLOR_NB];
+    alignas(64) Bitboard checkSquares[PIECE_TYPE_NB];
+    Bitboard threats[PIECE_TYPE_NB];
 };
+
+static_assert(sizeof(StateInfo) == 448 && offsetof(StateInfo, key) == 64);
 
 // This error should be used whenever a position is suspected to be unsupported
 // by the engine. In particular positions that may cause hard errors like segmentation fault.
@@ -83,12 +88,6 @@ struct PositionSetError: std::runtime_error {
 // traversing the search tree.
 class Position {
    public:
-#ifdef USE_AVX2
-    using BoardArray = std::array<Piece, 128>;
-#else
-    using BoardArray = std::array<Piece, SQUARE_NB>;
-#endif
-
     Position()                           = default;
     Position(const Position&)            = delete;
     Position& operator=(const Position&) = delete;
@@ -104,9 +103,9 @@ class Position {
     Bitboard pieces(PieceTypes... pts) const;
     Bitboard pieces(Color c) const;
     template<typename... PieceTypes>
-    Bitboard          pieces(Color c, PieceTypes... pts) const;
-    Piece             piece_on(Square s) const;
-    const BoardArray& piece_array() const;
+    Bitboard                      pieces(Color c, PieceTypes... pts) const;
+    Piece                         piece_on(Square s) const;
+    const std::array<Piece, 128>& piece_array() const;
 #ifdef USE_AVX512ICL
     Bitboard add_threats(Bitboard attackers, DirtyThreats& dts) const;
 #endif
@@ -128,8 +127,6 @@ class Position {
     // Attacks to/from a given square
     Bitboard attackers_to(Square s) const;
     Bitboard attackers_to(Square s, Bitboard occupied) const;
-    template<Color c>
-    void     update_blockers() const;
     Bitboard checkers_to(Color c, Square s) const;
     Bitboard checkers_to(Color c, Square s, Bitboard occupied) const;
     Bitboard xattacks_by(PieceType pt, Color c, Bitboard occupied) const;
@@ -159,7 +156,6 @@ class Position {
     Key key_after(Move m) const;
     Key pawn_key() const;
     Key minor_piece_key() const;
-    Key defender_piece_key() const;
     Key non_pawn_key(Color c) const;
 
     // Other properties of the position
@@ -186,8 +182,11 @@ class Position {
     void set_state() const;
     void clear_extra_bitboards() const;
     void compute_check_info() const;
+    template<Color c>
+    void update_blockers() const;
     void compute_threats() const;
     bool gives_special_check(Move m) const;
+    bool same_placement(int plies) const;
 
     // Other helpers
 #ifndef USE_AVX2
@@ -214,11 +213,7 @@ class Position {
     Key adjust_key60(Key k) const;
 
     // Data members
-#ifdef USE_AVX2
-    alignas(64) BoardArray board;
-#else
-    BoardArray board;
-#endif
+    std::array<Piece, 128>              board;
     std::array<Bitboard, PIECE_TYPE_NB> byTypeBB;
     std::array<Bitboard, COLOR_NB>      byColorBB;
 
@@ -248,7 +243,7 @@ inline Piece Position::piece_on(Square s) const {
     return board[s];
 }
 
-inline const Position::BoardArray& Position::piece_array() const { return board; }
+inline const std::array<Piece, 128>& Position::piece_array() const { return board; }
 
 inline bool Position::empty(Square s) const { return piece_on(s) == NO_PIECE; }
 
@@ -429,13 +424,13 @@ inline void Position::remove_piece(Square s) {
 
 #ifdef USE_AVX2
 void update_piece_threats_on_move(
-  Position::BoardArray& board, Piece pc, Square from, Square to, DirtyThreats* const dts);
-void update_piece_threats_on_capture(Position::BoardArray& board,
-                                     Piece                 pc,
-                                     Piece                 captured,
-                                     Square                from,
-                                     Square                to,
-                                     DirtyThreats* const   dts);
+  std::array<Piece, 128>& board, Piece pc, Square from, Square to, DirtyThreats* const dts);
+void update_piece_threats_on_capture(std::array<Piece, 128>& board,
+                                     Piece                   pc,
+                                     Piece                   captured,
+                                     Square                  from,
+                                     Square                  to,
+                                     DirtyThreats* const     dts);
 #endif
 
 inline void Position::move_piece(Square from, Square to, DirtyThreats* const dts) {

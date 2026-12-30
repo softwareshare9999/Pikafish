@@ -76,64 +76,27 @@ class K6H4 {
     static constexpr IndexType Dimensions = NumBlocks * BlockDimensions;
 
     static constexpr Bitboard ValidBB[PIECE_NB]{
-      0,                                                                                        // _
-      HalfBB[WHITE] | HalfBB[BLACK],                                                            // R
-      ((Rank0BB | Rank2BB) & (FileDBB | FileFBB)) | (Rank1BB & FileEBB),                        // A
-      HalfBB[WHITE] | HalfBB[BLACK],                                                            // C
-      PawnBB[WHITE],                                                                            // P
-      HalfBB[WHITE] | HalfBB[BLACK],                                                            // N
-      ((Rank0BB | Rank4BB) & (FileCBB | FileGBB)) | (Rank2BB & (FileABB | FileEBB | FileIBB)),  // B
-      HalfBB[WHITE] & Palace & ~FileFBB,                                                        // K
-      0,                                                                                        // _
-      HalfBB[WHITE] | HalfBB[BLACK],                                                            // r
-      ((Rank7BB | Rank9BB) & (FileDBB | FileFBB)) | (Rank8BB & FileEBB),                        // a
-      HalfBB[WHITE] | HalfBB[BLACK],                                                            // c
-      PawnBB[BLACK],                                                                            // p
-      HalfBB[WHITE] | HalfBB[BLACK],                                                            // n
-      ((Rank5BB | Rank9BB) & (FileCBB | FileGBB)) | (Rank7BB & (FileABB | FileEBB | FileIBB)),  // b
-      HalfBB[BLACK] & Palace,                                                                   // k
+      0,                                  // _
+      BoardBB,                            // R
+      AdvisorBB[WHITE],                   // A
+      BoardBB,                            // C
+      PawnBB[WHITE],                      // P
+      BoardBB,                            // N
+      BishopBB[WHITE],                    // B
+      HalfBB[WHITE] & Palace & ~FileFBB,  // K
+      0,                                  // _
+      BoardBB,                            // r
+      AdvisorBB[BLACK],                   // a
+      BoardBB,                            // c
+      PawnBB[BLACK],                      // p
+      BoardBB,                            // n
+      BishopBB[BLACK],                    // b
+      HalfBB[BLACK] & Palace,             // k
     };
 
     static constexpr std::array<Piece, 14> AllPieces{
       W_ROOK, W_ADVISOR, W_CANNON, W_PAWN, W_KNIGHT, W_BISHOP, W_KING,
       B_ROOK, B_ADVISOR, B_CANNON, B_PAWN, B_KNIGHT, B_BISHOP, B_KING};
-
-    // Get king_index and mirror information
-    static constexpr auto KingBuckets = []() {
-#define M(s) ((1 << 3) | s)
-        // Stored as (mirror << 3 | bucket)
-        constexpr u8 KingBuckets[SQUARE_NB] = {
-          // clang-format off
-          0,  0,  0,  0,  1, M(0),  0,  0,  0,
-          0,  0,  0,  2,  3, M(2),  0,  0,  0,
-          0,  0,  0,  4,  5, M(4),  0,  0,  0,
-          0,  0,  0,  0,  0,   0 ,  0,  0,  0,
-          0,  0,  0,  0,  0,   0 ,  0,  0,  0,
-          0,  0,  0,  0,  0,   0 ,  0,  0,  0,
-          0,  0,  0,  0,  0,   0 ,  0,  0,  0,
-          0,  0,  0,  4,  5, M(4),  0,  0,  0,
-          0,  0,  0,  2,  3, M(2),  0,  0,  0,
-          0,  0,  0,  0,  1, M(0),  0,  0,  0,
-          // clang-format on
-        };
-#undef M
-        MultiArray<std::pair<int, bool>, SQUARE_NB, SQUARE_NB, 2> v{};
-        for (u8 ksq = SQ_A0; ksq <= SQ_I9; ++ksq)
-            for (u8 oksq = SQ_A0; oksq <= SQ_I9; ++oksq)
-                for (u8 midm = 0; midm <= 1; ++midm)
-                {
-                    u8   king_bucket_ = KingBuckets[ksq];
-                    int  king_bucket  = king_bucket_ & 0x7;
-                    int  oking_bucket = KingBuckets[oksq] & 0x7;
-                    bool mirror =
-                      (king_bucket_ >> 3)
-                      || ((king_bucket & 1)
-                          && ((KingBuckets[oksq] >> 3) || (bool(oking_bucket & 1) && midm)));
-                    v[ksq][oksq][midm].first  = king_bucket;
-                    v[ksq][oksq][midm].second = mirror;
-                }
-        return v;
-    }();
 
     // Square index mapping based on condition (Mirror, Rotate)
     static constexpr auto IndexMap = []() {

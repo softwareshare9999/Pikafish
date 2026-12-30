@@ -35,6 +35,16 @@ using namespace Attacks;
 
 namespace {
 
+sf_always_inline Move* emit_moves(Move* moveList, Square from, Bitboard b) {
+    u64 lo = u64(b);
+    while (lo)
+        *moveList++ = Move(from, pop_lsb(lo));
+    u64 hi = u64(b >> 64);
+    while (hi)
+        *moveList++ = Move(from, Square(pop_lsb(hi) + 64));
+    return moveList;
+}
+
 template<GenType Type>
 Bitboard legal_targets(const Position& pos, Bitboard occupied, Bitboard checkers, Bitboard target) {
     Color  us  = pos.side_to_move();
@@ -114,6 +124,13 @@ Move* generate_moves(const Position& pos,
                 mask |= (o - LANE_ONE) & ~o;
             }
 
+            if constexpr (Type == CAPTURES)
+                if (!(constrained & from))
+                {
+                    moveList = emit_orth_captures(moveList, from, squares, mask);
+                    continue;
+                }
+
             if (!mask)
                 continue;
 
@@ -124,15 +141,13 @@ Move* generate_moves(const Position& pos,
                   pos, occupied, pos.checkers_to(~us, pos.king_square(us), occupied), target);
                 if (!legal)
                     continue;
-                const u64 lt64 = _mm512_cmplt_epu8_mask(squares, _mm512_set1_epi8(64));
-                mask &= ray_bitboard_mask(squares, lt64, legal);
+                mask &= ray_bitboard_mask(squares, legal);
             }
             else if (hasSafeMask)
             {
                 if (!safeTarget)
                     continue;
-                const u64 lt64 = _mm512_cmplt_epu8_mask(squares, _mm512_set1_epi8(64));
-                mask &= ray_bitboard_mask(squares, lt64, safeTarget);
+                mask &= ray_bitboard_mask(squares, safeTarget);
             }
 
             moveList = emit_orth_moves(moveList, from, squares, mask);
@@ -146,26 +161,24 @@ Move* generate_moves(const Position& pos,
 
     while (bb)
     {
-        Square   from       = pop_lsb(bb);
-        Bitboard b          = 0;
-        Bitboard moveTarget = constrained & from ? target : safeTarget;
+        const Square   from          = pop_lsb(bb);
+        const bool     isConstrained = bool(constrained & from);
+        const Bitboard moveTarget    = Type == CAPTURES || isConstrained ? target : safeTarget;
+        Bitboard       b;
         if constexpr (Pt != CANNON)
             b = (Pt != PAWN ? attacks_bb(Pt, from, pos.pieces()) : attacks_bb(PAWN, from, us))
               & moveTarget;
+        else if constexpr (Type == CAPTURES)
+            b = attacks_bb(CANNON, from, pos.pieces()) & moveTarget;
+        else if constexpr (Type == QUIETS)
+            b = attacks_bb(ROOK, from, pos.pieces()) & moveTarget;
         else
         {
-            // Generate cannon capture moves.
-            if (Type != QUIETS)
-                b |= attacks_bb(CANNON, from, pos.pieces()) & pos.pieces(~us);
-
-            // Generate cannon quiet moves.
-            if (Type != CAPTURES)
-                b |= attacks_bb(ROOK, from, pos.pieces()) & ~pos.pieces();
-
-            b &= moveTarget;
+            const auto [rookAtt, cannonAtt] = SliderMagics[from].attack_bb_both(from, pos.pieces());
+            b = ((cannonAtt & pos.pieces(~us)) | (rookAtt & ~pos.pieces())) & moveTarget;
         }
 
-        if (b && (constrained & from))
+        if (b && isConstrained)
         {
             Bitboard occupied = pos.pieces() ^ from;
             b = legal_targets<Type>(pos, occupied,
@@ -173,15 +186,14 @@ Move* generate_moves(const Position& pos,
         }
 
 #ifdef USE_AVX512ICL
-        if constexpr (Type == QUIETS)
+        if constexpr (Type != EVASIONS)
         {
             moveList = Geometry::emit_near_moves(moveList, from, b);
             continue;
         }
 #endif
 
-        while (b)
-            *moveList++ = Move(from, pop_lsb(b));
+        moveList = emit_moves(moveList, from, b);
     }
 
     return moveList;
@@ -223,18 +235,33 @@ Move* generate(const Position& pos, Move* moveList) {
         safeTarget = legal_targets<Type>(pos, pos.pieces(),
                                          Type == EVASIONS ? pos.checkers() : Bitboard(0), target);
 
-    moveList = generate_moves<PAWN, Type>(pos, moveList, target, us, constrained, safeTarget);
-    moveList = generate_moves<BISHOP, Type>(pos, moveList, target, us, constrained, safeTarget);
-    moveList = generate_moves<ADVISOR, Type>(pos, moveList, target, us, constrained, safeTarget);
+    // Skip piece types with no enemy capture targets.
+    const bool pawns   = Type != CAPTURES || (target & pawn_attacks_bb(us, pos.pieces(us, PAWN)));
+    const bool bishops = Type != CAPTURES || (target & BishopBB[us]);
+    const bool palace  = Type != CAPTURES || (target & Palace & HalfBB[us]);
+
+    if (pawns)
+        moveList = generate_moves<PAWN, Type>(pos, moveList, target, us, constrained, safeTarget);
+    if (bishops)
+        moveList = generate_moves<BISHOP, Type>(pos, moveList, target, us, constrained, safeTarget);
+    if (palace)
+        moveList =
+          generate_moves<ADVISOR, Type>(pos, moveList, target, us, constrained, safeTarget);
     moveList = generate_moves<KNIGHT, Type>(pos, moveList, target, us, constrained, safeTarget);
     moveList = generate_moves<CANNON, Type>(pos, moveList, target, us, constrained, safeTarget);
     moveList = generate_moves<ROOK, Type>(pos, moveList, target, us, constrained, safeTarget);
 
+    if (!palace)
+        return moveList;
+
     Bitboard b = attacks_bb(KING, ksq) & target;
     if (b)
         b &= ~pos.threats_by(ALL_PIECES);
-    while (b)
-        *moveList++ = Move(ksq, pop_lsb(b));
+#ifdef USE_AVX512ICL
+    moveList = Geometry::emit_near_moves(moveList, ksq, b);
+#else
+    moveList = emit_moves(moveList, ksq, b);
+#endif
 
     return moveList;
 }
