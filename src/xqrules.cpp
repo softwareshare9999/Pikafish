@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <memory>
@@ -240,8 +241,8 @@ ChaseMap Position::xq_chased(Color c) {
 // branch can be searched without touching the shared state ring.
 void Position::init_xq_branch(const Position& src) {
 
-    std::memset(this, 0, sizeof(Position));
-    std::memcpy((void*) this, (const void*) &src, offsetof(Position, filter));
+    std::memset(reinterpret_cast<char*>(this), 0, sizeof(Position));
+    std::memcpy((void*) this, (const void*) &src, offsetof(Position, idBoard));
     std::memcpy((void*) idBoard, (const void*) src.idBoard, sizeof(idBoard));
 
     stateInfos[0] = *src.st;
@@ -351,7 +352,7 @@ Value Position::detect_sky_cycle(int d, int ply) {
     const int        window      = xq_history_window(*start);
 
     // Snapshot of the board before rolling back, used by the deep history pass.
-    std::byte saved[offsetof(Position, filter)];
+    std::byte saved[offsetof(Position, idBoard)];
     std::memcpy(saved, (const void*) this, sizeof(saved));
     int savedIdBoard[SQUARE_NB];
     std::memcpy(savedIdBoard, (const void*) idBoard, sizeof(savedIdBoard));
@@ -664,7 +665,7 @@ bool Position::xq_rule_judge(Value& result, int ply) {
       st->rule60 + std::max(0, st->check10[WHITE] - 10) + std::max(0, st->check10[BLACK] - 10),
       xq_history_window(*st));
 
-    if (end >= 4 && filter[st->key] >= 1)
+    if (end >= 4 && st->repetition)
     {
         int  cnt       = 0;
         bool checkThem = st->checkersBB && previous(2).checkersBB;
@@ -693,7 +694,7 @@ bool Position::xq_rule_judge(Value& result, int ply) {
                     {
                         // Detection rolls the board and the state pointer back, so
                         // snapshot them and restore afterwards.
-                        std::byte saved[offsetof(Position, filter)];
+                        std::byte saved[offsetof(Position, idBoard)];
                         std::memcpy(saved, (const void*) this, sizeof(saved));
                         int savedIdBoard[SQUARE_NB];
                         std::memcpy(savedIdBoard, (const void*) idBoard, sizeof(savedIdBoard));
@@ -723,13 +724,14 @@ bool Position::xq_rule_judge(Value& result, int ply) {
                     if (judgedDraw || cnt == 2)
                         return true;
 
-                    if (filter[st->key] <= 1)
+                    if (st->repetition > 0)
                     {
                         const int maxPly = std::max(1, RuleConfig::rule60MaxPly);
-                        if (st->rule60 < maxPly && previous(1).key == previous(i + 1).key)
+                        if (st->rule60 < maxPly && previous(1).key == previous(i + 1).key
+                            && !(previous(1).repetition && std::abs(previous(1).repetition) < i))
                         {
                             int j = 2;
-                            while (j < i && filter[previous(j).key] <= 1)
+                            while (j < i && !previous(j).repetition)
                                 ++j;
                             if (j == i)
                                 return true;
